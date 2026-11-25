@@ -145,6 +145,13 @@ class KioskCatalogActivity : AppCompatActivity() {
     private var avisoEstadoPendiente = false
     private var clearCartOnDispenseFinish = false
     private var activeDispensePedidoId = 0
+
+    /**
+     * La venta cerro pero el reporte COMPLETADO todavia no llego al backend. La maquina no descuenta
+     * stock por su cuenta, asi que hasta que ese reporte viaje el planograma sigue trayendo la unidad:
+     * el catalogo se pide cuando la cola de reportes quede vacia, no antes.
+     */
+    private var catalogReloadAwaitingDispenseReport = false
     private val dispenseStatusRetryHandler = Handler(Looper.getMainLooper())
     private var dispenseStatusRetryRunnable: Runnable? = null
     private var dispenseStatusRetryDelayMs = DISPENSE_STATUS_RETRY_MIN_MS
@@ -1445,7 +1452,8 @@ class KioskCatalogActivity : AppCompatActivity() {
 
         showDispenseSuccessDialog()
 
-        loadCatalog()
+        catalogReloadAwaitingDispenseReport = true
+        flushPendingDispenseStatuses()
 
         // Si el aviso de «cambia tu estado» llego con la venta en curso, recien ahora se aplica.
         aplicarAvisoPendienteSiCorresponde()
@@ -1498,10 +1506,15 @@ class KioskCatalogActivity : AppCompatActivity() {
 
     /**
      * Manda los reportes de dispensacion que quedaron esperando y, si todavia queda alguno, programa
-     * otro intento mas adelante.
+     * otro intento mas adelante. Cuando la cola queda vacia, el backend ya consumio las unidades y el
+     * planograma se puede pedir sin que vuelva a traer la celda que se acaba de vender.
      */
     private fun flushPendingDispenseStatuses() {
-        if (DispenseStatusUploader.pendientes(applicationContext) == 0) return
+        if (DispenseStatusUploader.pendientes(applicationContext) == 0) {
+            // Nada en la cola: el cierre ya esta en el backend (o ya viajo con el vaciado anterior).
+            reloadCatalogIfDispenseReportDelivered()
+            return
+        }
 
         lifecycleScope.launch(Dispatchers.IO) {
             val pendientes = DispenseStatusUploader.flush(
@@ -1513,11 +1526,19 @@ class KioskCatalogActivity : AppCompatActivity() {
             withContext(Dispatchers.Main) {
                 if (pendientes == 0) {
                     dispenseStatusRetryDelayMs = DISPENSE_STATUS_RETRY_MIN_MS
+                    reloadCatalogIfDispenseReportDelivered()
                 } else {
                     scheduleDispenseStatusRetry()
                 }
             }
         }
+    }
+
+    private fun reloadCatalogIfDispenseReportDelivered() {
+        if (!catalogReloadAwaitingDispenseReport) return
+
+        catalogReloadAwaitingDispenseReport = false
+        loadCatalog()
     }
 
     /**

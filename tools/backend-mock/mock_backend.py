@@ -58,6 +58,7 @@ MACHINE_CODE = "MAQ-SIM-01"
 MACHINE_MAC = "02:SIM:00:00:00:01"      # lo que el operador teclea UNA vez en la pantalla de acceso
 MACHINE_PIN = "1234"
 MACHINE_LOCATION = "PC de pruebas (simulador)"
+COMPANY_PHONE = "59171234567"
 
 PAYMENT_METHODS = [(1, "QR de pruebas"), (2, "QR BCP")]
 
@@ -724,6 +725,7 @@ class Handler(BaseHTTPRequestHandler):
                     "tcEstadoConexion": "ONLINE",
                     "tnEmpresa": 1,
                     "tcEmpresa": "Boxipagos",
+                    "tcTelefonoEmpresa": COMPANY_PHONE,
                     "tcUbicacion": MACHINE_LOCATION,
                 },
             }, ensure_ascii=False).encode("utf-8"))

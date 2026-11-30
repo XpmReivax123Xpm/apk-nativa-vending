@@ -14,6 +14,10 @@ sealed interface DispenseSurface {
     data object PlatformStuck : DispenseSurface
     data object PlatformRecovering : DispenseSurface
     data object Success : DispenseSurface
+    /** El producto no salio: el cliente decide si lo recibio o si quedo trabado. */
+    data object AnomalyChoice : DispenseSurface
+    /** El cliente reporto el producto trabado: datos de devolucion y WhatsApp de soporte. */
+    data object AnomalyReport : DispenseSurface
     data object Error : DispenseSurface
 }
 
@@ -51,7 +55,13 @@ data class DispenseUiState(
     val modalMessage: String = "",
     val manualRetryState: ManualRetryUiState = ManualRetryUiState.Available,
     val error: DispenseErrorUi? = null,
-    val successSecondsLeft: Int? = null
+    val successSecondsLeft: Int? = null,
+    /** Numero de pedido que el cliente tiene que dar al soporte (0 en modo de prueba). */
+    val orderNumber: Int = 0,
+    /** Telefono de la empresa dueña de la maquina, tal como lo devolvio el login. */
+    val companyPhone: String = "",
+    /** Segundos que le quedan a la ventana de eleccion; `null` en la pantalla de reporte. */
+    val anomalySecondsLeft: Int? = null
 )
 
 class DispenseViewModel : ViewModel() {
@@ -146,6 +156,27 @@ class DispenseViewModel : ViewModel() {
 
     fun showError(error: DispenseErrorUi) {
         _uiState.value = DispenseUiState(surface = DispenseSurface.Error, error = error)
+    }
+
+    fun showAnomalyChoice(orderNumber: Int, companyPhone: String, secondsLeft: Int) {
+        _uiState.value = DispenseUiState(
+            surface = DispenseSurface.AnomalyChoice,
+            orderNumber = orderNumber,
+            companyPhone = companyPhone,
+            anomalySecondsLeft = secondsLeft
+        )
+    }
+
+    fun updateAnomalyCountdown(secondsLeft: Int?) {
+        _uiState.value = _uiState.value.copy(anomalySecondsLeft = secondsLeft)
+    }
+
+    fun showAnomalyReport(orderNumber: Int, companyPhone: String) {
+        _uiState.value = DispenseUiState(
+            surface = DispenseSurface.AnomalyReport,
+            orderNumber = orderNumber,
+            companyPhone = companyPhone
+        )
     }
 
     fun hide() {

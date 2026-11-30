@@ -158,6 +158,9 @@ class KioskCatalogActivity : AppCompatActivity() {
     private var lastMachineSessionRenewalMs = 0L
     private val dispenseSuccessTimerHandler = Handler(Looper.getMainLooper())
     private var dispenseSuccessTimerRunnable: Runnable? = null
+    private val anomalyTimerHandler = Handler(Looper.getMainLooper())
+    private var anomalyTimerRunnable: Runnable? = null
+    private var anomalySecondsLeft = 0
     private val monitoringViewerController = MonitoringViewerController(this)
     private var idleVideoOverlayView: IdleVideoOverlayView? = null
     private var sounds: KioskSounds? = null
@@ -383,6 +386,7 @@ class KioskCatalogActivity : AppCompatActivity() {
         paymentTimeoutTimer?.cancel()
         paymentTimeoutTimer = null
         stopDispenseSuccessCountdown()
+        stopAnomalyCountdown()
         idleVideoOverlayView?.hide()
         idleVideoOverlayView?.stopPlayback()
         monitoringViewerController.dismiss()
@@ -870,6 +874,9 @@ class KioskCatalogActivity : AppCompatActivity() {
                         onManualPickupRetry = ::requestManualPickupRetry,
                         onPlatformRecoveryRequested = ::requestPlatformRecovery,
                         onSuccessCloseRequested = ::closeDispenseSuccessSurface,
+                        onAnomalyProductReceived = ::onAnomalyProductReceived,
+                        onAnomalyProductStuck = ::onAnomalyProductStuck,
+                        onAnomalyReportClosed = ::onAnomalyReportClosed,
                         onErrorViewLogsRequested = ::showDispenseErrorLogs,
                         onErrorViewBitacoraRequested = ::showDispenseErrorBitacora,
                         onRawBitacoraRequested = ::showDispenseRawBitacora,
@@ -911,17 +918,21 @@ class KioskCatalogActivity : AppCompatActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 dispenseViewModel.uiState.collect { state ->
                     dispenseComposeState = state
-                    handleDispenseVisibility(state.surface != DispenseSurface.Hidden)
+                    handleDispenseVisibility(state.surface)
                 }
             }
         }
     }
 
-    private fun handleDispenseVisibility(isVisible: Boolean) {
-        if (isVisible && !dispenseModalShown) {
+    private fun handleDispenseVisibility(surface: DispenseSurface) {
+        // La pantalla de reporte del producto trabado NO bloquea la inactividad: el cliente puede
+        // irse y el kiosko tiene que volver solo. La de eleccion si la bloquea, porque su contador
+        // de dos minutos es el que decide el resultado.
+        val holdsIdle = surface != DispenseSurface.Hidden && surface != DispenseSurface.AnomalyReport
+        if (holdsIdle && !dispenseModalShown) {
             dispenseModalShown = true
             onModalShown()
-        } else if (!isVisible && dispenseModalShown) {
+        } else if (!holdsIdle && dispenseModalShown) {
             dispenseModalShown = false
             onModalDismissed()
         }
@@ -1019,6 +1030,11 @@ class KioskCatalogActivity : AppCompatActivity() {
     private fun enterIdle() {
         if (!screenInitialized) return
         if (machineId <= 0 || authHeader.isBlank()) return
+        // La ventana de producto sin entrega no puede sobrevivir a la inactividad: el cliente se
+        // fue sin responder y el pedido ya esta reportado como fallido.
+        if (isAnomalyVisible()) {
+            cerrarAnomaliaSinInteraccion(recargarCatalogo = false)
+        }
         refreshCatalogAndClearCart()
         idleVideoOverlayView?.show()
         Toast.makeText(
@@ -1443,6 +1459,7 @@ class KioskCatalogActivity : AppCompatActivity() {
         dispensingInProgress = false
         runCatching { vendFlow.stop() }
         stopDispenseSuccessCountdown()
+        val sinEntrega = dispensingQueue.filter { it.driverZeroSinProducto }
         interactionMonitor.appendBoth("Compra finalizada sin incidencias fatales")
         interactionMonitor.finalizeAndSave()
 
@@ -1450,10 +1467,15 @@ class KioskCatalogActivity : AppCompatActivity() {
             cartViewModel.clear()
         }
 
-        showDispenseSuccessDialog()
-
-        catalogReloadAwaitingDispenseReport = true
-        flushPendingDispenseStatuses()
+        if (sinEntrega.isNotEmpty() && activeDispensePedidoId > 0) {
+            // El reporte FALLIDO ya viajo (o quedo encolado) desde onDispenseItemDone: el pedido
+            // sigue reembolsable mientras el cliente no diga que si recibio el producto.
+            showAnomalyChoice()
+        } else {
+            catalogReloadAwaitingDispenseReport = true
+            flushPendingDispenseStatuses()
+            showDispenseSuccessDialog()
+        }
 
         // Si el aviso de «cambia tu estado» llego con la venta en curso, recien ahora se aplica.
         aplicarAvisoPendienteSiCorresponde()
@@ -1638,6 +1660,111 @@ class KioskCatalogActivity : AppCompatActivity() {
     private fun stopDispenseSuccessCountdown() {
         dispenseSuccessTimerRunnable?.let { dispenseSuccessTimerHandler.removeCallbacks(it) }
         dispenseSuccessTimerRunnable = null
+    }
+
+    /**
+     * El producto no bajo de la celda. Se le da al cliente la eleccion con un contador de dos
+     * minutos; el FALLIDO ya quedo reportado, asi que el reembolso no depende de lo que pase aca.
+     */
+    private fun showAnomalyChoice() {
+        anomalySecondsLeft = ANOMALY_CHOICE_TIMEOUT_S
+        dispenseViewModel.showAnomalyChoice(
+            orderNumber = activeDispensePedidoId,
+            companyPhone = authSessionManager.getMachinePhone().orEmpty(),
+            secondsLeft = anomalySecondsLeft
+        )
+        startAnomalyCountdown()
+    }
+
+    private fun startAnomalyCountdown() {
+        stopAnomalyCountdown()
+
+        fun tick() {
+            // Si el cliente ya eligio «NO» o la ventana se cerro, no hay nada que contar.
+            if (dispenseViewModel.uiState.value.surface != DispenseSurface.AnomalyChoice) return
+            if (anomalySecondsLeft <= 0) {
+                cerrarAnomaliaSinInteraccion(recargarCatalogo = true)
+                return
+            }
+            dispenseViewModel.updateAnomalyCountdown(anomalySecondsLeft)
+            anomalySecondsLeft -= 1
+            val runnable = Runnable { tick() }
+            anomalyTimerRunnable = runnable
+            anomalyTimerHandler.postDelayed(runnable, 1_000L)
+        }
+
+        tick()
+    }
+
+    private fun stopAnomalyCountdown() {
+        anomalyTimerRunnable?.let { anomalyTimerHandler.removeCallbacks(it) }
+        anomalyTimerRunnable = null
+    }
+
+    /**
+     * «Si, obtuve mi producto»: la unidad pasa a COMPLETADO con el evento que deja el rastro de que
+     * lo dijo el cliente. La bitacora no se toca: su texto ya conto lo que vio la maquina.
+     */
+    private fun onAnomalyProductReceived() {
+        stopAnomalyCountdown()
+        catalogReloadAwaitingDispenseReport = true
+        dispensingQueue.forEachIndexed { index, unidad ->
+            if (unidad.driverZeroSinProducto) {
+                reportDispenseStateByIndex(
+                    index = index,
+                    tnEstado = 4,
+                    tcEstado = "COMPLETADO_ANOMALO_USUARIO"
+                )
+            }
+        }
+        // El primer reporte puede vaciar la cola y recargar el catalogo antes de que se encolen los
+        // demas: se deja la recarga pedida otra vez para que el planograma quede con la foto final.
+        catalogReloadAwaitingDispenseReport = true
+        flushPendingDispenseStatuses()
+        showDispenseSuccessDialog()
+        limpiarDatosDeAnomalia()
+    }
+
+    /** «NO, quedo trabado»: el fallo reportado se mantiene y se muestran los datos de la devolucion. */
+    private fun onAnomalyProductStuck() {
+        stopAnomalyCountdown()
+        dispenseViewModel.showAnomalyReport(
+            orderNumber = activeDispensePedidoId,
+            companyPhone = authSessionManager.getMachinePhone().orEmpty()
+        )
+    }
+
+    private fun onAnomalyReportClosed() {
+        dispenseViewModel.hide()
+        catalogReloadAwaitingDispenseReport = true
+        flushPendingDispenseStatuses()
+        limpiarDatosDeAnomalia()
+    }
+
+    /**
+     * Cierra la ventana sin respuesta: el pedido queda FALLIDO y reembolsable, como estaba antes de
+     * que existiera esta pantalla. El reporte ya se hizo al cerrar la unidad.
+     */
+    private fun cerrarAnomaliaSinInteraccion(recargarCatalogo: Boolean) {
+        stopAnomalyCountdown()
+        dispenseViewModel.hide()
+        if (recargarCatalogo) {
+            catalogReloadAwaitingDispenseReport = true
+            flushPendingDispenseStatuses()
+        }
+        limpiarDatosDeAnomalia()
+    }
+
+    private fun limpiarDatosDeAnomalia() {
+        dispensingQueue = emptyList()
+        dispensingCursor = 0
+        activeDispensePedidoId = 0
+    }
+
+    private fun isAnomalyVisible(): Boolean {
+        if (!::dispenseViewModel.isInitialized) return false
+        val surface = dispenseViewModel.uiState.value.surface
+        return surface == DispenseSurface.AnomalyChoice || surface == DispenseSurface.AnomalyReport
     }
 
     private fun showRetrieveDialogForCurrentItem() {
@@ -1841,6 +1968,8 @@ class KioskCatalogActivity : AppCompatActivity() {
         private const val DEFAULT_BAUD = 9600
         private const val PRODUCT_DIALOG_TIMEOUT_MS = 60_000L
         private const val DISPENSE_SUCCESS_DIALOG_TIMEOUT_MS = 5_000L
+        /** Dos minutos para que el cliente diga si recibio el producto que la celda no entrego. */
+        private const val ANOMALY_CHOICE_TIMEOUT_S = 120
         private const val IDLE_IO_POLL_MS = 750L
         private const val DISPENSE_STATUS_RETRY_MIN_MS = 15_000L
         private const val DISPENSE_STATUS_RETRY_MAX_MS = 120_000L

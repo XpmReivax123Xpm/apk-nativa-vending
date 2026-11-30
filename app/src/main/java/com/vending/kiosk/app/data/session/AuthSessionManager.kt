@@ -113,6 +113,19 @@ class AuthSessionManager(context: Context) {
             ?.ifBlank { "" }
     }
 
+    /** El telefono de la empresa dueña de la maquina: el kiosko lo muestra si el producto no sale. */
+    fun saveMachinePhone(phone: String?) {
+        prefs.edit()
+            .putString(KEY_MACHINE_PHONE, phone.orEmpty().trim())
+            .apply()
+    }
+
+    fun getMachinePhone(): String? {
+        return prefs.getString(KEY_MACHINE_PHONE, "")
+            ?.trim()
+            ?.ifBlank { "" }
+    }
+
     fun disableKioskAutoResume() {
         prefs.edit()
             .putBoolean(KEY_KIOSK_AUTO_RESUME_ENABLED, false)
@@ -132,6 +145,7 @@ class AuthSessionManager(context: Context) {
         private const val KEY_KIOSK_AUTO_RESUME_ENABLED = "kiosk_auto_resume_enabled"
         private const val KEY_DEVICE_IDENTIFIER_REVEALED = "device_identifier_revealed"
         private const val KEY_LAST_MACHINE_LOCATION = "last_machine_location"
+        private const val KEY_MACHINE_PHONE = "machine_phone"
     }
 }
 

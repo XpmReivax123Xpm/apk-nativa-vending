@@ -72,7 +72,8 @@ object MachineAuthGateway {
                 expiresInMinutes = expiresInMinutes,
                 machineId = maquina.optInt("tnMaquina", 0),
                 machineCode = maquina.optString("tcCodigoMaquina", "").trim(),
-                machineLocation = if (maquina.isNull("tcUbicacion")) "" else maquina.optString("tcUbicacion", "").trim()
+                machineLocation = if (maquina.isNull("tcUbicacion")) "" else maquina.optString("tcUbicacion", "").trim(),
+                companyPhone = if (maquina.isNull("tcTelefonoEmpresa")) "" else maquina.optString("tcTelefonoEmpresa", "").trim()
             )
         } catch (ex: Exception) {
             MachineLoginResult.Error("Fallo de conexion al autenticar la maquina: ${ex.message ?: "sin detalle"}")
@@ -108,6 +109,7 @@ object MachineAuthGateway {
                 machineId = if (loginResult.machineId > 0) loginResult.machineId else equipo.machineId,
                 machineCode = loginResult.machineCode.ifBlank { equipo.machineCode }
             )
+            authSessionManager.saveMachinePhone(loginResult.companyPhone)
         }
 
         return loginResult
@@ -121,7 +123,9 @@ sealed interface MachineLoginResult {
         val expiresInMinutes: Long,
         val machineId: Int,
         val machineCode: String,
-        val machineLocation: String = ""
+        val machineLocation: String = "",
+        /** Telefono de la empresa dueña de la maquina: canal de soporte que muestra el kiosko. */
+        val companyPhone: String = ""
     ) : MachineLoginResult
 
     data class Error(

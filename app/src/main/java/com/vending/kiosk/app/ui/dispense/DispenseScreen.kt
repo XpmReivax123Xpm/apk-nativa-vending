@@ -1,6 +1,8 @@
 package com.vending.kiosk.app.ui.dispense
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -40,6 +42,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import java.io.File
 
 @Composable
@@ -48,6 +54,9 @@ fun DispenseScreen(
     onManualPickupRetry: () -> Unit,
     onPlatformRecoveryRequested: () -> Unit,
     onSuccessCloseRequested: () -> Unit,
+    onAnomalyProductReceived: () -> Unit,
+    onAnomalyProductStuck: () -> Unit,
+    onAnomalyReportClosed: () -> Unit,
     onErrorViewLogsRequested: () -> Unit,
     onErrorViewBitacoraRequested: () -> Unit,
     onRawBitacoraRequested: () -> Unit,
@@ -67,7 +76,7 @@ fun DispenseScreen(
             .padding(20.dp),
         contentAlignment = Alignment.Center
     ) {
-        DispensePanel(scrollable = state.surface == DispenseSurface.Error) {
+        DispensePanel(scrollable = state.surface == DispenseSurface.Error || state.surface == DispenseSurface.AnomalyReport) {
             when (state.surface) {
                 DispenseSurface.Dispensing -> DispensingContent(state)
                 DispenseSurface.Retrieve -> RetrieveContent(state)
@@ -78,6 +87,15 @@ fun DispenseScreen(
                 DispenseSurface.Success -> SuccessContent(
                     state = state,
                     onClose = onSuccessCloseRequested
+                )
+                DispenseSurface.AnomalyChoice -> AnomalyChoiceContent(
+                    state = state,
+                    onProductReceived = onAnomalyProductReceived,
+                    onProductStuck = onAnomalyProductStuck
+                )
+                DispenseSurface.AnomalyReport -> AnomalyReportContent(
+                    state = state,
+                    onClose = onAnomalyReportClosed
                 )
                 DispenseSurface.Error -> ErrorContent(
                     error = state.error,
@@ -307,6 +325,220 @@ private fun SuccessContent(
 }
 
 @Composable
+private fun AnomalyChoiceContent(
+    state: DispenseUiState,
+    onProductReceived: () -> Unit,
+    onProductStuck: () -> Unit
+) {
+    val secondsLeft = state.anomalySecondsLeft ?: 0
+    val segundos = if (secondsLeft == 1) "1 segundo" else "$secondsLeft segundos"
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = "No se detectó que el producto haya caído.",
+            modifier = Modifier.fillMaxWidth(),
+            color = Color(0xFF0E3B86),
+            fontSize = 30.sp,
+            lineHeight = 36.sp,
+            fontWeight = FontWeight.Black,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = "Seleccione una de las opciones a continuación:",
+            modifier = Modifier.fillMaxWidth(),
+            color = Color(0xFF304D71),
+            fontSize = 22.sp,
+            lineHeight = 28.sp,
+            textAlign = TextAlign.Center
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Button(
+                onClick = onProductReceived,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(104.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16803C))
+            ) {
+                Text(
+                    text = "Sí, obtuve mi producto",
+                    color = Color.White,
+                    fontSize = 20.sp,
+                    lineHeight = 24.sp,
+                    fontWeight = FontWeight.Black,
+                    textAlign = TextAlign.Center
+                )
+            }
+            Button(
+                onClick = onProductStuck,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(104.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E))
+            ) {
+                Text(
+                    text = "NO, el producto quedó trabado en la máquina",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.Black,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+        Text(
+            text = "Esta ventana se cerrará automáticamente en $segundos.",
+            modifier = Modifier.fillMaxWidth(),
+            color = Color(0xFF60738C),
+            fontSize = 16.sp,
+            lineHeight = 20.sp,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
+private fun AnomalyReportContent(
+    state: DispenseUiState,
+    onClose: () -> Unit
+) {
+    val whatsappUrl = remember(state.companyPhone, state.orderNumber) {
+        buildWhatsAppUrl(state.companyPhone, state.orderNumber)
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = "Su número de pedido es el",
+            modifier = Modifier.fillMaxWidth(),
+            color = Color(0xFF304D71),
+            fontSize = 22.sp,
+            lineHeight = 28.sp,
+            textAlign = TextAlign.Center
+        )
+        Box(
+            modifier = Modifier
+                .background(Color(0xFFFFE08A), RoundedCornerShape(14.dp))
+                .padding(horizontal = 26.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = "${state.orderNumber}",
+                color = Color(0xFF6B4300),
+                fontSize = 44.sp,
+                lineHeight = 50.sp,
+                fontWeight = FontWeight.Black,
+                textAlign = TextAlign.Center
+            )
+        }
+        Text(
+            text = if (state.companyPhone.isBlank()) {
+                "Para realizar la devolución de su dinero, comuníquese con el equipo de soporte de la empresa e indique el número de pedido mostrado arriba y fotos donde se vea el producto atorado en la máquina."
+            } else {
+                "Para realizar la devolución de su dinero, por favor comuníquese con el siguiente número:"
+            },
+            modifier = Modifier.fillMaxWidth(),
+            color = Color(0xFF304D71),
+            fontSize = 20.sp,
+            lineHeight = 26.sp,
+            textAlign = TextAlign.Center
+        )
+        if (state.companyPhone.isNotBlank()) {
+            Text(
+                text = state.companyPhone,
+                modifier = Modifier.fillMaxWidth(),
+                color = Color(0xFF0E3B86),
+                fontSize = 30.sp,
+                lineHeight = 36.sp,
+                fontWeight = FontWeight.Black,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = "e indique el número de pedido mostrado arriba y fotos donde se vea el producto atorado en la máquina. O escanee el siguiente QR con la cámara de su teléfono para enviar el mensaje directamente al whatsapp del equipo de soporte.",
+                modifier = Modifier.fillMaxWidth(),
+                color = Color(0xFF304D71),
+                fontSize = 18.sp,
+                lineHeight = 24.sp,
+                textAlign = TextAlign.Center
+            )
+        }
+        if (whatsappUrl != null) {
+            WhatsAppQr(url = whatsappUrl, size = 224.dp)
+        }
+        Button(
+            onClick = onClose,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(64.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2F75E5))
+        ) {
+            Text("Ya he reportado el fallo, cerrar", fontSize = 21.sp, fontWeight = FontWeight.Black)
+        }
+    }
+}
+
+@Composable
+private fun WhatsAppQr(url: String, size: androidx.compose.ui.unit.Dp) {
+    val bitmap = remember(url) { runCatching { crearQrBitmap(url, 640) }.getOrNull() } ?: return
+
+    Image(
+        bitmap = bitmap.asImageBitmap(),
+        contentDescription = "Código QR para escribir al soporte por WhatsApp",
+        modifier = Modifier
+            .size(size)
+            .background(Color.White, RoundedCornerShape(16.dp))
+            .padding(12.dp)
+    )
+}
+
+/**
+ * El QR lleva el enlace de WhatsApp ya escrito: al escanearlo con la cámara del teléfono se abre
+ * el chat de soporte con el número del pedido en el texto.
+ */
+private fun buildWhatsAppUrl(phone: String, orderNumber: Int): String? {
+    var digits = phone.filter { it.isDigit() }
+    if (digits.startsWith("00")) digits = digits.removePrefix("00")
+    if (digits.length < 8) return null
+
+    val mensaje = "Hola, mi pedido número $orderNumber tuvo problemas con la dispensación. " +
+        "Enviaré fotos del producto atorado en la máquina para que puedan verificar."
+    return "https://wa.me/$digits?text=${Uri.encode(mensaje)}"
+}
+
+private fun crearQrBitmap(texto: String, ladoPx: Int): Bitmap {
+    val matriz = QRCodeWriter().encode(
+        texto,
+        BarcodeFormat.QR_CODE,
+        ladoPx,
+        ladoPx,
+        mapOf(
+            EncodeHintType.CHARACTER_SET to "UTF-8",
+            EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
+            EncodeHintType.MARGIN to 1
+        )
+    )
+    val pixeles = IntArray(ladoPx * ladoPx)
+    for (y in 0 until ladoPx) {
+        val fila = y * ladoPx
+        for (x in 0 until ladoPx) {
+            pixeles[fila + x] = if (matriz[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+        }
+    }
+    return Bitmap.createBitmap(pixeles, ladoPx, ladoPx, Bitmap.Config.ARGB_8888)
+}
+
+@Composable
 private fun ErrorContent(
     error: DispenseErrorUi?,
     onViewLogs: () -> Unit,
@@ -436,11 +668,32 @@ private fun PlatformStuckPreview() = PreviewScreen(DispenseUiState(DispenseSurfa
 @Composable
 private fun SuccessPreview() = PreviewScreen(DispenseUiState(DispenseSurface.Success, modalMessage = "Dispensado completado correctamente.", successSecondsLeft = 5))
 
+@Preview(showBackground = true, widthDp = 800, heightDp = 900)
+@Composable
+private fun AnomalyChoicePreview() = PreviewScreen(
+    DispenseUiState(
+        surface = DispenseSurface.AnomalyChoice,
+        orderNumber = 4637,
+        companyPhone = "59171234567",
+        anomalySecondsLeft = 120
+    )
+)
+
+@Preview(showBackground = true, widthDp = 540, heightDp = 1000)
+@Composable
+private fun AnomalyReportPreview() = PreviewScreen(
+    DispenseUiState(
+        surface = DispenseSurface.AnomalyReport,
+        orderNumber = 4637,
+        companyPhone = "59171234567"
+    )
+)
+
 @Preview(showBackground = true, widthDp = 540, heightDp = 900)
 @Composable
 private fun ErrorPreview() = PreviewScreen(DispenseUiState(DispenseSurface.Error, error = previewError))
 
 @Composable
 private fun PreviewScreen(state: DispenseUiState) {
-    DispenseScreen(state, {}, {}, {}, {}, {}, {}, {})
+    DispenseScreen(state, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
 }

@@ -122,6 +122,10 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("com.google.android.material:material:1.12.0")
 
+    // QR del WhatsApp de soporte: se dibuja en el equipo, sin depender de un servicio de imagenes
+    // ni de la red. Es la unica forma de que el cliente se lleve el numero del pedido escrito.
+    implementation("com.google.zxing:core:3.5.3")
+
     // MQTT: el SEGUNDO transporte del kiosko, solo para los avisos del backend (el HTTP sigue en
     // BackendHttp). Cliente Java puro: paho.android.service esta abandonado y no arranca en Android 12+.
     implementation("org.eclipse.paho:org.eclipse.paho.client.mqttv3:1.2.5")

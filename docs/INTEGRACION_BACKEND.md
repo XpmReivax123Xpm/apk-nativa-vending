@@ -41,9 +41,12 @@ tablet, o el serial si el kiosko va como *device owner*) y el **PIN** que teclea
 ```
 POST /api/v1/maquina-auth/login   { "tcDireccionMac": "...", "tcPin": "1234" }
   -> { message, access_token, token_type, expires_in, refresh_token,
-       Maquina: { tnMaquina, tcCodigoMaquina, tcEstadoOperativo, tcEmpresa, tcUbicacion } }
+       Maquina: { tnMaquina, tcCodigoMaquina, tcEstadoOperativo, tcEmpresa, tcTelefonoEmpresa, tcUbicacion } }
 ```
 
+- `tcTelefonoEmpresa` es el teléfono de la empresa dueña de la máquina. El kiosko lo guarda con la
+  sesión y lo muestra cuando el cliente reporta que el producto quedó trabado; sin él, esa pantalla
+  queda sin número de contacto ni QR de WhatsApp.
 - El **CÓDIGO de la máquina NO autentica**: está impreso en el frente del equipo y es público. Si
   autenticara, quien se lo supiera entraría al planograma de otra máquina y cobraría contra ella.
 - El **identificador del equipo se carga UNA sola vez** en la pantalla de acceso y queda guardado
@@ -154,6 +157,12 @@ venció, la cola la reabre sola con el equipo y el PIN guardados y repite el mis
 seguro porque el backend es idempotente por el estado actual de la dispensación; un rechazo definitivo
 (la línea no es de ese pedido, la celda no coincide) no se reintenta y queda guardado en
 `dispensacion_rechazados` para diagnosticar.
+
+Cuando la plataforma nunca bajó y la unidad se reporta `5 FALLIDO`, el kiosko pregunta al cliente si
+recibió el producto o si quedó trabado. Si responde que lo recibió, la unidad se vuelve a reportar
+`4 COMPLETADO` con el evento `COMPLETADO_ANOMALO_USUARIO` y la bitácora NO se toca; el backend mueve la
+unidad de FALLIDO a COMPLETADO porque ese estado sí es recuperable. Si no responde o elige «quedó
+trabado», la unidad se queda FALLIDO y el pedido sigue reembolsable.
 
 ### Bitácora de la dispensación (el texto de la unidad)
 

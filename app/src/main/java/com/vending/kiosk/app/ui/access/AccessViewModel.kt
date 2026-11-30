@@ -138,6 +138,7 @@ class AccessViewModel(
                         )
                         authSessionManager.saveMaquina(result.machineId, result.machineCode)
                         authSessionManager.saveMachineLocation(result.machineLocation)
+                        authSessionManager.saveMachinePhone(result.companyPhone)
                         authSessionManager.setKioskAutoResumeEnabled(true)
 
                         _uiState.value = _uiState.value.copy(

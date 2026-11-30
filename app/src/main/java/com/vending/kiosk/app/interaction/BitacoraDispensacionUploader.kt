@@ -4,6 +4,8 @@ import android.content.Context
 import com.vending.kiosk.BuildConfig
 import com.vending.kiosk.integration.backend.contracts.VendingBackendGateway
 import com.vending.kiosk.integration.backend.models.BitacoraUploadResult
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.io.FileOutputStream
 import java.util.zip.GZIPOutputStream
@@ -23,6 +25,14 @@ object BitacoraDispensacionUploader {
     private const val CARPETA_PENDIENTES = "bitacora_dispensacion_pendientes"
 
     /**
+     * Un solo flush a la vez. Lo disparan el cierre de la unidad, el arranque y cada recarga de
+     * catalogo: si dos corren juntos, los dos pueden tomar la misma bitacora pendiente y subirla
+     * dos veces. El backend la rechaza por el indice unico de la dispensacion y, hasta el arreglo
+     * de alla, el rechazo borraba el archivo.
+     */
+    private val flushMutex = Mutex()
+
+    /**
      * Deja la bitacora de una unidad comprimida y pendiente de subir.
      *
      * @return `false` cuando esa unidad no se puede subir (sin pedido) o el archivo no se pudo
@@ -37,8 +47,15 @@ object BitacoraDispensacionUploader {
             if (!carpeta.exists()) carpeta.mkdirs()
 
             val destino = File(carpeta, nombreDePendiente(pedidoId, pedidoDetalle))
-            GZIPOutputStream(FileOutputStream(destino)).use { salida ->
+            // Se escribe a un .tmp y se renombra: un flush concurrente no puede leer el gzip a
+            // medio escribir y subir una bitacora cortada.
+            val temporal = File(carpeta, destino.name + ".tmp")
+            GZIPOutputStream(FileOutputStream(temporal)).use { salida ->
                 bitacora.inputStream().use { entrada -> entrada.copyTo(salida) }
+            }
+            if (!temporal.renameTo(destino)) {
+                temporal.copyTo(destino, overwrite = true)
+                temporal.delete()
             }
             true
         } catch (_: Exception) {
@@ -54,10 +71,10 @@ object BitacoraDispensacionUploader {
      *
      * @return cuantas bitacoras quedaron subidas
      */
-    suspend fun flush(context: Context, gateway: VendingBackendGateway): Int {
+    suspend fun flush(context: Context, gateway: VendingBackendGateway): Int = flushMutex.withLock {
         val pendientes = carpetaDePendientes(context)
             .listFiles { archivo -> archivo.isFile && archivo.name.endsWith(EXTENSION) }
-            ?: return 0
+            ?: return@withLock 0
 
         var subidas = 0
 
@@ -90,11 +107,11 @@ object BitacoraDispensacionUploader {
                 }
                 // Rechazada: el backend ya dijo que esa bitacora no va; guardarla no la arregla.
                 is BitacoraUploadResult.Rechazada -> archivo.delete()
-                is BitacoraUploadResult.Error -> return subidas
+                is BitacoraUploadResult.Error -> return@withLock subidas
             }
         }
 
-        return subidas
+        subidas
     }
 
     /** `p<pedido>_<detalle>_<sello>.txt.gz` -> (pedido, detalle de la unidad). */
